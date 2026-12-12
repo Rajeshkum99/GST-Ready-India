@@ -1,0 +1,6 @@
+{
+  "name": "GST Ledger",
+  "description": "Internal Indian GST compliance workspace for QRMP and Monthly return preparation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
