@@ -70,6 +70,17 @@ const STAGE_CONTENT: Record<Exclude<WorkspaceTab, 'settings'>, MilestoneStageCon
       { label: 'ITC Buckets', detail: 'CLAIM · HOLD · BLOCKED_17_5 · RCM' },
     ],
   },
+  ai_hub: {
+    title: 'AI Compliance Copilot & Live Interpreter',
+    subtitle: 'Analyze PDF/Office filings, search CBIC circulars & invoices, triage ITC eligibility, run live voice translation, and save compliance notes.',
+    milestoneNote: 'Powered by server-side Gemini workflows and Firestore workspace persistence.',
+    columns: ['Document Intake', 'Semantic & Search', 'ITC Decision Triage', 'Live Interpreter', 'Saved Notes'],
+    schemaSummary: [
+      { label: 'Workspace Store', detail: 'Firestore /users/{uid}/docAnalyses & /users/{uid}/complianceNotes' },
+      { label: 'Document Formats', detail: 'PDF · DOCX · XLSX · PPTX with header byte verification' },
+      { label: 'Compliance Guardrails', detail: 'Owner-scoped rules + verified auth + Cloud SQL ledger match' },
+    ],
+  },
 };
 
 export function WorkflowPreview({ tab, profile, onOpenSettings }: WorkflowPreviewProps) {

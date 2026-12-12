@@ -50,6 +50,17 @@ import {
 } from '../../server/tax_engine/iffTracker.ts';
 import { toPaise } from '../../server/tax_engine/paise.ts';
 import type { IndianQuarter } from '../../server/tax_engine/periodCalendar.ts';
+import {
+  computeGstr4CompositionSummary,
+  type CompositionCategory,
+  type Gstr4InputInvoice,
+  type Gstr4SummaryResult,
+} from '../../server/tax_engine/gstr4Composition.ts';
+import type {
+  ZeroRatedExportSupply,
+  ZeroRatedSupplyType,
+} from '../../server/tax_engine/lutTracker.ts';
+import type { Gstr10StockItem } from '../../server/tax_engine/gstr10FinalReturn.ts';
 
 export interface PeriodCandidateView {
   id: string;
@@ -787,5 +798,335 @@ export async function getIffTrackerForQuarter(params: {
     filedReturns: mappedFiled,
   });
 }
+
+function getPrecedingIndianFy(fy: string): string | null {
+  const start = Number(fy.slice(0, 4));
+  if (!Number.isInteger(start) || start <= 2000) return null;
+  const prevStart = start - 1;
+  const prevEndShort = String(start).slice(-2);
+  return `${prevStart}-${prevEndShort}`;
+}
+
+export async function getGstr4CompositionContextForFy(params: {
+  gstin: string;
+  fy: string;
+  category?: CompositionCategory;
+  precedingFyTurnoverPaise?: number;
+}): Promise<{
+  gstin: string;
+  stateCode: string;
+  fy: string;
+  precedingFyLedgerTurnoverPaise: number;
+  invoices: Gstr4InputInvoice[];
+  summary: Gstr4SummaryResult;
+}> {
+  const [profileRow] = await db
+    .select()
+    .from(gstinProfiles)
+    .where(eq(gstinProfiles.gstin, params.gstin))
+    .limit(1);
+
+  if (!profileRow) {
+    throw new Error(`GSTIN profile ${params.gstin} not found.`);
+  }
+
+  const prevFy = getPrecedingIndianFy(params.fy);
+  const fyList = prevFy ? [params.fy, prevFy] : [params.fy];
+
+  const rows = await db
+    .select({
+      invoice: invoices,
+      docPageMap: documents.pageMap,
+    })
+    .from(invoices)
+    .innerJoin(documents, eq(invoices.docId, documents.id))
+    .where(and(inArray(invoices.fy, fyList), eq(documents.status, 'APPROVED')));
+
+  const relevant = rows.filter((r) => {
+    if (r.invoice.direction === 'OUTWARD') {
+      return r.invoice.supplierGstin === profileRow.gstin;
+    }
+    return (
+      r.invoice.recipientGstin === profileRow.gstin ||
+      (!r.invoice.recipientGstin &&
+        (r.docPageMap as Record<string, unknown> | null)?.activeGstin === profileRow.gstin)
+    );
+  });
+
+  const currRows = relevant.filter((r) => r.invoice.fy === params.fy);
+  const prevOutwardRows = relevant.filter(
+    (r) => r.invoice.fy === prevFy && r.invoice.direction === 'OUTWARD',
+  );
+
+  const allIds = relevant.map((r) => r.invoice.id);
+  const lineRows =
+    allIds.length > 0
+      ? await db.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, allIds))
+      : [];
+
+  const linesByInv = new Map<string, typeof lineRows>();
+  for (const l of lineRows) {
+    const arr = linesByInv.get(l.invoiceId) ?? [];
+    arr.push(l);
+    linesByInv.set(l.invoiceId, arr);
+  }
+
+  let precedingFyLedgerTurnoverPaise = 0;
+  for (const r of prevOutwardRows) {
+    const sign = r.invoice.docType === 'CREDIT_NOTE' ? -1 : 1;
+    const invLines = linesByInv.get(r.invoice.id) ?? [];
+    for (const l of invLines) {
+      precedingFyLedgerTurnoverPaise += sign * toPaise(l.txval);
+    }
+  }
+  precedingFyLedgerTurnoverPaise = Math.max(0, precedingFyLedgerTurnoverPaise);
+
+  const mappedInvoices: Gstr4InputInvoice[] = currRows.map((r) => ({
+    id: r.invoice.id,
+    direction: r.invoice.direction,
+    docType: r.invoice.docType,
+    supplierGstin: r.invoice.supplierGstin,
+    recipientGstin: r.invoice.recipientGstin,
+    inum: r.invoice.inum,
+    idt: r.invoice.idt,
+    pos: r.invoice.pos,
+    rchrg: r.invoice.rchrg,
+    val: r.invoice.val,
+    lines: (linesByInv.get(r.invoice.id) ?? []).map((l) => ({
+      rate: l.rate,
+      txval: l.txval,
+      iamt: l.iamt,
+      camt: l.camt,
+      samt: l.samt,
+      csamt: l.csamt,
+    })),
+  }));
+
+  const category = params.category ?? 'TRADER';
+  const prevTurnover =
+    params.precedingFyTurnoverPaise !== undefined
+      ? params.precedingFyTurnoverPaise
+      : precedingFyLedgerTurnoverPaise;
+
+  const summary = computeGstr4CompositionSummary({
+    gstin: profileRow.gstin,
+    stateCode: profileRow.stateCode,
+    fy: params.fy,
+    category,
+    precedingFyAggregateTurnoverPaise: prevTurnover,
+    invoices: mappedInvoices,
+  });
+
+  return {
+    gstin: profileRow.gstin,
+    stateCode: profileRow.stateCode,
+    fy: params.fy,
+    precedingFyLedgerTurnoverPaise,
+    invoices: mappedInvoices,
+    summary,
+  };
+}
+
+export async function getLutLedgerContextForFy(params: {
+  gstin: string;
+  fy: string;
+}): Promise<{
+  gstin: string;
+  legalName: string;
+  fy: string;
+  supplies: ZeroRatedExportSupply[];
+}> {
+  const [profileRow] = await db
+    .select()
+    .from(gstinProfiles)
+    .where(eq(gstinProfiles.gstin, params.gstin))
+    .limit(1);
+
+  if (!profileRow) {
+    throw new Error(`GSTIN profile ${params.gstin} not found.`);
+  }
+
+  const outwardRows = await db
+    .select({ invoice: invoices })
+    .from(invoices)
+    .innerJoin(documents, eq(invoices.docId, documents.id))
+    .where(
+      and(
+        eq(invoices.direction, 'OUTWARD'),
+        eq(invoices.supplierGstin, profileRow.gstin),
+        eq(invoices.fy, params.fy),
+        eq(documents.status, 'APPROVED'),
+      ),
+    );
+
+  const invIds = outwardRows.map((r) => r.invoice.id);
+  const lineRows =
+    invIds.length > 0
+      ? await db.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, invIds))
+      : [];
+
+  const linesByInv = new Map<string, typeof lineRows>();
+  for (const l of lineRows) {
+    const arr = linesByInv.get(l.invoiceId) ?? [];
+    arr.push(l);
+    linesByInv.set(l.invoiceId, arr);
+  }
+
+  const supplies: ZeroRatedExportSupply[] = [];
+  for (const row of outwardRows) {
+    const inv = row.invoice;
+    const lines = linesByInv.get(inv.id) ?? [];
+
+    let txvalPaise = 0;
+    let igstPaise = 0;
+    let cgstPaise = 0;
+    let sgstPaise = 0;
+    let maxRate = 0;
+    let hasServiceSac = false;
+
+    for (const l of lines) {
+      txvalPaise += toPaise(l.txval);
+      igstPaise += toPaise(l.iamt);
+      cgstPaise += toPaise(l.camt);
+      sgstPaise += toPaise(l.samt);
+      const r = Number(l.rate);
+      if (Number.isFinite(r) && r > maxRate) maxRate = r;
+      if (l.hsn.trim().startsWith('99')) hasServiceSac = true;
+    }
+
+    const isExportPos = inv.pos === '96';
+    const isZeroTaxOutward = txvalPaise > 0 && igstPaise === 0 && cgstPaise === 0 && sgstPaise === 0;
+    if (!isExportPos && !isZeroTaxOutward) {
+      continue;
+    }
+
+    let supplyType: ZeroRatedSupplyType;
+    if (isExportPos && igstPaise > 0) {
+      supplyType = 'EXPORT_WITH_IGST';
+    } else if (inv.recipientGstin) {
+      supplyType = 'SEZ_UNIT_LUT';
+    } else if (hasServiceSac) {
+      supplyType = 'EXPORT_SERVICES_LUT';
+    } else {
+      supplyType = 'EXPORT_GOODS_LUT';
+    }
+
+    supplies.push({
+      id: inv.id,
+      inum: inv.inum,
+      idt: inv.idt,
+      supplyType,
+      recipientName: inv.recipientGstin
+        ? `SEZ Unit (${inv.recipientGstin})`
+        : 'Overseas Customer',
+      recipientGstin: inv.recipientGstin,
+      destinationCountryOrState: isExportPos
+        ? 'Outside India (POS 96)'
+        : `State ${inv.pos} (SEZ / Zero-Rated)`,
+      taxableValuePaise: txvalPaise,
+      igstChargedPaise: igstPaise,
+      notionalIgstRatePct: maxRate > 0 ? maxRate : 18,
+    });
+  }
+
+  return {
+    gstin: profileRow.gstin,
+    legalName: profileRow.legalName,
+    fy: params.fy,
+    supplies,
+  };
+}
+
+export async function getGstr10LedgerContext(params: {
+  gstin: string;
+}): Promise<{
+  gstin: string;
+  legalName: string;
+  inwardPurchaseCandidates: Gstr10StockItem[];
+}> {
+  const [profileRow] = await db
+    .select()
+    .from(gstinProfiles)
+    .where(eq(gstinProfiles.gstin, params.gstin))
+    .limit(1);
+
+  if (!profileRow) {
+    throw new Error(`GSTIN profile ${params.gstin} not found.`);
+  }
+
+  const inwardRows = await db
+    .select({
+      invoice: invoices,
+      docPageMap: documents.pageMap,
+    })
+    .from(invoices)
+    .innerJoin(documents, eq(invoices.docId, documents.id))
+    .where(and(eq(invoices.direction, 'INWARD'), eq(documents.status, 'APPROVED')));
+
+  const relevantInward = inwardRows.filter(
+    (r) =>
+      r.invoice.recipientGstin === profileRow.gstin ||
+      (!r.invoice.recipientGstin &&
+        (r.docPageMap as Record<string, unknown> | null)?.activeGstin === profileRow.gstin),
+  );
+
+  const invIds = relevantInward.map((r) => r.invoice.id);
+  const lineRows =
+    invIds.length > 0
+      ? await db.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, invIds))
+      : [];
+
+  const linesByInv = new Map<string, typeof lineRows>();
+  for (const l of lineRows) {
+    const arr = linesByInv.get(l.invoiceId) ?? [];
+    arr.push(l);
+    linesByInv.set(l.invoiceId, arr);
+  }
+
+  const candidates: Gstr10StockItem[] = [];
+  for (const r of relevantInward) {
+    const inv = r.invoice;
+    const lines = linesByInv.get(inv.id) ?? [];
+    for (let idx = 0; idx < lines.length; idx++) {
+      const l = lines[idx];
+      const txvalPaise = toPaise(l.txval);
+      const igstPaise = toPaise(l.iamt);
+      const cgstPaise = toPaise(l.camt);
+      const sgstPaise = toPaise(l.samt);
+      const cessPaise = toPaise(l.csamt ?? 0);
+
+      if (txvalPaise <= 0) continue;
+
+      const isCapitalHsn = l.hsn.trim().startsWith('84') || l.hsn.trim().startsWith('85') || l.hsn.trim().startsWith('90');
+      candidates.push({
+        id: `inv_${inv.id}_${idx}`,
+        section: isCapitalHsn ? '8B_CAPITAL_GOODS' : '8A_INPUTS_WITH_INV',
+        category: isCapitalHsn ? 'CAPITAL_GOODS' : 'INPUTS_RAW_MATERIAL',
+        description: l.description,
+        hsn: l.hsn,
+        uqc: l.uqc || 'NOS',
+        qty: Number(l.qty) || 1,
+        supplierGstin: inv.supplierGstin,
+        invoiceNo: inv.inum,
+        invoiceDateIso: inv.idt,
+        taxRatePct: Number(l.rate) || 18,
+        isInterState: igstPaise > 0 && cgstPaise === 0,
+        originalTaxablePaise: txvalPaise,
+        originalIgstPaise: igstPaise,
+        originalCgstPaise: cgstPaise,
+        originalSgstPaise: sgstPaise,
+        originalCessPaise: cessPaise,
+        marketValuePaise: txvalPaise,
+      });
+    }
+  }
+
+  return {
+    gstin: profileRow.gstin,
+    legalName: profileRow.legalName,
+    inwardPurchaseCandidates: candidates,
+  };
+}
+
 
 

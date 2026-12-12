@@ -15,6 +15,7 @@ import { PeriodBuilderView } from './components/PeriodBuilderView.tsx';
 import { PortalSyncView } from './components/PortalSyncView.tsx';
 import { ReconciliationDashboardView } from './components/ReconciliationDashboardView.tsx';
 import { OnePageDashboardView } from './components/OnePageDashboardView.tsx';
+import { AiComplianceHubView } from './components/AiComplianceHubView.tsx';
 import { GoogleSignInButton } from './components/GoogleSignInButton.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import type { GstinProfile, WorkspaceTab } from './types/gst.ts';
@@ -35,6 +36,7 @@ const WORKFLOW_TABS: { id: Exclude<WorkspaceTab, 'settings'>; label: string }[] 
   { id: 'review', label: 'Review Queue' },
   { id: 'period', label: 'Period Builder' },
   { id: 'reconcile', label: 'Reconcile' },
+  { id: 'ai_hub', label: 'AI Copilot' },
 ];
 
 export default function App() {
@@ -392,6 +394,12 @@ export default function App() {
               />
             </div>
           </>
+        ) : activeTab === 'ai_hub' ? (
+          <AiComplianceHubView
+            profile={activeProfile}
+            user={user}
+            onSignIn={handleSignIn}
+          />
         ) : (
           <>
             <ReconciliationDashboardView

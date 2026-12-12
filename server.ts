@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -24,9 +25,16 @@ import {
   DuplicateInvoiceError,
   getInvoiceWithLinesById,
   listInvoicesWithLines,
+  listOutwardB2bInvoicesForEwayBill,
+  recordEwayBillAuditEvent,
   saveExtractedInvoiceForDocument,
   updateDocumentStatusForInvoice,
 } from './src/db/invoices.ts';
+import {
+  buildNicEwayBillJson,
+  createEwayBillFromInvoice,
+  type EwbGenerationInput,
+} from './server/tax_engine/ewayBill.ts';
 import type { DocumentSourceType } from './src/db/schema.ts';
 import {
   computeSha256Hex,
@@ -46,6 +54,16 @@ import {
 } from './server/ai/invoiceExtractor.ts';
 import { autoFetchHsnForDescriptions, auditPosAndPurchaseBills } from './server/ai/hsnPosAuditor.ts';
 import { lookupGstinWithPublicSearch } from './server/ai/gstinLookup.ts';
+import { GeminiApiError, getConfiguredApiKey, liveAi } from './server/ai/geminiClient.ts';
+import { analyzeUploadedDocument, askDocumentQuestion } from './server/ai/documentAnalyzer.ts';
+import {
+  runMultimodalSemanticSearch,
+  STATIC_GST_KNOWLEDGE_CORPUS,
+  type SearchableCorpusItem,
+} from './server/ai/semanticSearch.ts';
+import { searchGstCircularsWithGrounding } from './server/ai/circularSearch.ts';
+import { evaluateItcComplianceDecision } from './server/ai/complianceDecisions.ts';
+import { attachLiveTranslateWebSocketBridge } from './server/ai/liveTranslateBridge.ts';
 import {
   isValidGstin,
   normalizeInum,
@@ -85,11 +103,15 @@ import {
   DuplicateGstr3bFilingError,
   fileGstr3bReturnSimulation,
   getGstr3bSummaryForPeriod,
+  getGstr4CompositionContextForFy,
   getGstr9AnnualSummaryForFy,
+  getGstr10LedgerContext,
   getIffTrackerForQuarter,
+  getLutLedgerContextForFy,
   getPeriodExportContext,
   lockAndPersistReturnExport,
 } from './src/db/periodBuilder.ts';
+import type { CompositionCategory } from './server/tax_engine/gstr4Composition.ts';
 import type { Gstr3bSigningMethod } from './server/tax_engine/gstr3bFiling.ts';
 import {
   getReconciliationSummary,
@@ -116,7 +138,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   next();
 });
 
@@ -145,6 +167,14 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_UPLOAD_BYTES,
+    files: 1,
+  },
+});
+
+const docUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25 MB for PDF/DOCX/XLSX/PPTX (uses Files API above 15 MB)
     files: 1,
   },
 });
@@ -1195,6 +1225,73 @@ app.get('/api/period/gstr9-summary', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+app.get('/api/period/gstr4-summary', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const gstin = String(req.query.gstin ?? '').trim().toUpperCase();
+    const fy = String(req.query.fy ?? '').trim();
+    const rawCat = String(req.query.category ?? 'TRADER').trim().toUpperCase();
+    const category: CompositionCategory =
+      rawCat === 'MANUFACTURER' || rawCat === 'RESTAURANT' || rawCat === 'SERVICE_10_2A'
+        ? rawCat
+        : 'TRADER';
+
+    if (!isValidGstin(gstin)) {
+      res.status(400).json({ error: 'Valid 15-character GSTIN is required.' });
+      return;
+    }
+    if (!isValidIndianFy(fy)) {
+      res.status(400).json({ error: 'Valid Indian Financial Year (e.g. 2026-27) is required.' });
+      return;
+    }
+
+    const context = await getGstr4CompositionContextForFy({ gstin, fy, category });
+    res.json(context);
+  } catch (error: unknown) {
+    console.error('Failed to load GSTR-4 composition context:', error);
+    const message = error instanceof Error ? error.message : 'Failed to compute GSTR-4 composition summary.';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.get('/api/period/lut-summary', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const gstin = String(req.query.gstin ?? '').trim().toUpperCase();
+    const fy = String(req.query.fy ?? '').trim();
+
+    if (!isValidGstin(gstin)) {
+      res.status(400).json({ error: 'Valid 15-character GSTIN is required.' });
+      return;
+    }
+    if (!isValidIndianFy(fy)) {
+      res.status(400).json({ error: 'Valid Indian Financial Year (e.g. 2026-27) is required.' });
+      return;
+    }
+
+    const context = await getLutLedgerContextForFy({ gstin, fy });
+    res.json(context);
+  } catch (error: unknown) {
+    console.error('Failed to load LUT zero-rated context:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load LUT export ledger.';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.get('/api/period/gstr10-context', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const gstin = String(req.query.gstin ?? '').trim().toUpperCase();
+    if (!isValidGstin(gstin)) {
+      res.status(400).json({ error: 'Valid 15-character GSTIN is required.' });
+      return;
+    }
+    const context = await getGstr10LedgerContext({ gstin });
+    res.json(context);
+  } catch (error: unknown) {
+    console.error('Failed to load GSTR-10 stock context:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load GSTR-10 purchase candidates.';
+    res.status(400).json({ error: message });
+  }
+});
+
 app.get('/api/period/iff-tracker', requireAuth, async (req: AuthRequest, res) => {
   try {
     const gstin = String(req.query.gstin ?? '').trim().toUpperCase();
@@ -1518,10 +1615,305 @@ app.put('/api/reconcile/decision', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+// E-Way Bill Outward B2B Invoices & Rule 138 Generation Routes
+app.get('/api/eway-bill/outward-b2b', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const gstin = String(req.query.gstin ?? '').trim().toUpperCase();
+    const rawFy = String(req.query.fy ?? '').trim();
+
+    if (!isValidGstin(gstin)) {
+      res.status(400).json({ error: 'Valid 15-character GSTIN is required.' });
+      return;
+    }
+    if (rawFy && !isValidIndianFy(rawFy)) {
+      res.status(400).json({ error: 'Financial year must match YYYY-YY.' });
+      return;
+    }
+
+    const invoicesList = await listOutwardB2bInvoicesForEwayBill({
+      gstin,
+      fy: rawFy || undefined,
+    });
+
+    res.json({ invoices: invoicesList });
+  } catch (error: unknown) {
+    console.error('Failed to load outward B2B invoices for E-Way Bill:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load outward B2B invoices.';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/eway-bill/generate', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? uid;
+    await getOrCreateUser(uid, email);
+
+    const payload = (req.body ?? {}) as EwbGenerationInput;
+    if (!payload.invoice || !payload.invoice.id) {
+      res.status(400).json({ error: 'Outward B2B invoice details are required.' });
+      return;
+    }
+
+    const result = createEwayBillFromInvoice(payload);
+    if (!result.valid || !result.record) {
+      res.status(422).json({
+        ok: false,
+        errors: result.errors,
+        warnings: result.warnings,
+        error: result.errors[0] ?? 'E-Way Bill validation failed.',
+      });
+      return;
+    }
+
+    // Record immutable audit event for real UUID database invoices
+    if (UUID_RE.test(payload.invoice.id)) {
+      await recordEwayBillAuditEvent({
+        invoiceId: payload.invoice.id,
+        ewbNo: result.record.ewbNo,
+        docNo: result.record.docNo,
+        vehicleNo: result.record.vehicleNo,
+        validUntilIso: result.record.validUntilIso,
+        actor: email,
+      });
+    }
+
+    res.status(201).json({
+      ok: true,
+      record: result.record,
+      warnings: result.warnings,
+      nicJson: buildNicEwayBillJson([result.record]),
+    });
+  } catch (error: unknown) {
+    console.error('E-Way Bill generation failed:', error);
+    const message = error instanceof Error ? error.message : 'Failed to generate E-Way Bill.';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post(
+  '/api/ai/docs/analyze',
+  requireAuth,
+  rateLimit(20, 60_000),
+  docUpload.single('file'),
+  async (req: AuthRequest, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Please attach a .pdf, .docx, .xlsx, or .pptx file.' });
+        return;
+      }
+      const gstinContext =
+        typeof req.body?.gstin === 'string' ? req.body.gstin.trim().toUpperCase() : undefined;
+      const focusPrompt =
+        typeof req.body?.focusPrompt === 'string' ? req.body.focusPrompt.trim() : undefined;
+
+      const analysis = await analyzeUploadedDocument({
+        buffer: req.file.buffer,
+        fileName: req.file.originalname,
+        declaredMime: req.file.mimetype,
+        gstinContext,
+        focusPrompt,
+      });
+      res.json({ ok: true, analysis });
+    } catch (error: unknown) {
+      if (error instanceof GeminiApiError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Document analysis route error:', error);
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Document analysis failed.',
+      });
+    }
+  },
+);
+
+app.post(
+  '/api/ai/docs/ask',
+  requireAuth,
+  rateLimit(30, 60_000),
+  docUpload.single('file'),
+  async (req: AuthRequest, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Please attach the file to ask a grounded question.' });
+        return;
+      }
+      const question = typeof req.body?.question === 'string' ? req.body.question : '';
+      const result = await askDocumentQuestion({
+        buffer: req.file.buffer,
+        fileName: req.file.originalname,
+        declaredMime: req.file.mimetype,
+        question,
+      });
+      res.json({ ok: true, answer: result.answer });
+    } catch (error: unknown) {
+      if (error instanceof GeminiApiError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Document Q&A route error:', error);
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Document Q&A failed.',
+      });
+    }
+  },
+);
+
+app.post(
+  '/api/ai/search/semantic',
+  requireAuth,
+  rateLimit(30, 60_000),
+  upload.single('media'),
+  async (req: AuthRequest, res) => {
+    try {
+      const queryText = typeof req.body?.query === 'string' ? req.body.query : '';
+      const gstin = typeof req.body?.gstin === 'string' ? req.body.gstin.trim().toUpperCase() : '';
+      const scope = typeof req.body?.scope === 'string' ? req.body.scope : 'ALL';
+
+      const corpus: SearchableCorpusItem[] = [];
+
+      if (scope === 'ALL' || scope === 'INVOICES') {
+        const allInvoices = await listInvoicesWithLines(100);
+        const validFilterGstin = gstin && isValidGstin(gstin) ? gstin : '';
+        const invoices = validFilterGstin
+          ? allInvoices.filter(
+              (inv) =>
+                inv.supplier_gstin === validFilterGstin ||
+                inv.recipient_gstin === validFilterGstin,
+            )
+          : allInvoices;
+        for (const inv of invoices.slice(0, 20)) {
+          const lineDesc = inv.lines.map((l) => `${l.description} (HSN ${l.hsn})`).join('; ');
+          corpus.push({
+            id: `inv-${inv.id}`,
+            kind: 'INVOICE',
+            title: `${inv.inum} · ${inv.direction} ${inv.doc_type}`,
+            subtitle: `Supplier ${inv.supplier_gstin} · Date ${inv.idt} · ₹${inv.val}`,
+            text: `${inv.direction} ${inv.doc_type} ${inv.inum} on ${inv.idt}, Supplier ${inv.supplier_gstin}, Recipient ${inv.recipient_gstin ?? 'B2C'}, POS ${inv.pos}, Total ₹${inv.val}. Items: ${lineDesc}`,
+            metadata: {
+              gstin: inv.supplier_gstin,
+              inum: inv.inum,
+              idt: inv.idt,
+              val: inv.val,
+            },
+          });
+        }
+      }
+
+      if (scope === 'ALL' || scope === 'KNOWLEDGE') {
+        corpus.push(...STATIC_GST_KNOWLEDGE_CORPUS);
+      }
+
+      const result = await runMultimodalSemanticSearch({
+        queryText,
+        mediaBuffer: req.file?.buffer,
+        mediaMimeType: req.file?.mimetype,
+        corpus,
+        topK: 8,
+      });
+
+      res.json({ ok: true, ...result, corpusSize: corpus.length });
+    } catch (error: unknown) {
+      if (error instanceof GeminiApiError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Semantic search route error:', error);
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Semantic search failed.',
+      });
+    }
+  },
+);
+
+app.post('/api/ai/search/circulars', requireAuth, rateLimit(25, 60_000), async (req: AuthRequest, res) => {
+  try {
+    const query = typeof req.body?.query === 'string' ? req.body.query : '';
+    const gstinContext =
+      typeof req.body?.gstin === 'string' ? req.body.gstin.trim().toUpperCase() : undefined;
+    const result = await searchGstCircularsWithGrounding({ query, gstinContext });
+    res.json({ ok: true, ...result });
+  } catch (error: unknown) {
+    if (error instanceof GeminiApiError) {
+      res.status(error.statusCode).json({ error: error.message });
+      return;
+    }
+    console.error('Circular search route error:', error);
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Circular search failed.',
+    });
+  }
+});
+
+app.post(
+  '/api/ai/decisions/evaluate',
+  requireAuth,
+  rateLimit(30, 60_000),
+  upload.single('attachment'),
+  async (req: AuthRequest, res) => {
+    try {
+      const description = typeof req.body?.description === 'string' ? req.body.description : '';
+      const vendorName = typeof req.body?.vendorName === 'string' ? req.body.vendorName : undefined;
+      const hsnOrSac = typeof req.body?.hsnOrSac === 'string' ? req.body.hsnOrSac : undefined;
+      const amountInr = typeof req.body?.amountInr === 'string' ? req.body.amountInr : undefined;
+      const gstinContext = typeof req.body?.gstin === 'string' ? req.body.gstin : undefined;
+
+      const evaluation = await evaluateItcComplianceDecision({
+        description,
+        vendorName,
+        hsnOrSac,
+        amountInr,
+        gstinContext,
+        attachmentBuffer: req.file?.buffer,
+        attachmentMimeType: req.file?.mimetype,
+      });
+
+      res.json({ ok: true, evaluation });
+    } catch (error: unknown) {
+      if (error instanceof GeminiApiError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Decision evaluation route error:', error);
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Decision evaluation failed.',
+      });
+    }
+  },
+);
+
+app.get('/api/ai/live-translate/voices', requireAuth, async (_req: AuthRequest, res) => {
+  try {
+    getConfiguredApiKey();
+    const { voices = [] } = await liveAi.voices.list({
+      type: ['prebuilt'],
+      page_size: 40,
+    });
+    res.json({
+      ok: true,
+      voices: voices.map((v) => ({
+        id: v.id ?? '',
+        displayName: v.display_name || v.id || '',
+        gender: v.gender || '',
+        languageCode: v.language_code || '',
+      })),
+    });
+  } catch (error: unknown) {
+    if (error instanceof GeminiApiError) {
+      res.status(error.statusCode).json({ error: error.message });
+      return;
+    }
+    res.status(502).json({
+      error: error instanceof Error ? error.message : 'Unable to fetch preset voices.',
+    });
+  }
+});
+
 app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: 'File exceeds the 15 MB upload limit.' });
+      res.status(413).json({ error: 'File exceeds the upload size limit.' });
       return;
     }
     res.status(400).json({ error: `Upload error: ${err.message}` });
@@ -1531,9 +1923,17 @@ app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+  attachLiveTranslateWebSocketBridge(httpServer);
+
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1550,7 +1950,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

@@ -1,0 +1,172 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidGstinField(val) {
+      return val is string && val.size() <= 15 && val.matches('^(|[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])$');
+    }
+
+    // Validation Blueprints
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'displayName', 'preferredTargetLanguage', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'displayName', 'preferredTargetLanguage', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.preferredTargetLanguage is string
+        && data.preferredTargetLanguage.size() >= 2
+        && data.preferredTargetLanguage.size() <= 16
+        && data.preferredTargetLanguage.matches('^[a-z]{2,3}(-[A-Z]{2})?$')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocAnalysisNote(data, userId) {
+      return data.keys().hasAll(['ownerId', 'fileName', 'mimeType', 'gstin', 'summary', 'keyPoints', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'fileName', 'mimeType', 'gstin', 'summary', 'keyPoints', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 200
+        && data.mimeType is string
+        && data.mimeType.size() >= 1
+        && data.mimeType.size() <= 120
+        && isValidGstinField(data.gstin)
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 4000
+        && data.keyPoints is list
+        && data.keyPoints.size() <= 20
+        && (data.keyPoints.size() == 0 || (data.keyPoints[0] is string && data.keyPoints[0].size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplianceNote(data, userId) {
+      return data.keys().hasAll(['ownerId', 'gstin', 'title', 'category', 'body', 'verdict', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'gstin', 'title', 'category', 'body', 'verdict', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidGstinField(data.gstin)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 180
+        && data.category in ['CIRCULAR', 'DECISION', 'GENERAL', 'TRANSLATION']
+        && data.body is string
+        && data.body.size() >= 1
+        && data.body.size() <= 4000
+        && data.verdict is string
+        && data.verdict.size() <= 120
+        && data.status in ['OPEN', 'ARCHIVED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. Private User Profile (PII isolated to owner)
+    match /users/{userId}/private/profile {
+      allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredTargetLanguage', 'email', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+
+    // 2. Saved Document Analyses
+    match /users/{userId}/docAnalyses/{analysisId} {
+      allow get: if isValidId(userId) && isValidId(analysisId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(analysisId)
+        && isOwner(userId)
+        && isValidDocAnalysisNote(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(analysisId)
+        && isOwner(userId)
+        && isValidDocAnalysisNote(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'keyPoints', 'gstin', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(analysisId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+
+    // 3. Compliance Notes (with Terminal ARCHIVED State Lock)
+    match /users/{userId}/complianceNotes/{noteId} {
+      allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidComplianceNote(incoming(), userId)
+        && incoming().status == 'OPEN'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidComplianceNote(incoming(), userId)
+        && existing().status != 'ARCHIVED'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'OPEN' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'verdict', 'gstin', 'updatedAt'])) ||
+          (incoming().status == 'ARCHIVED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

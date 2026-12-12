@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,6 +9,11 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { formatInr } from '../../server/tax_engine/paise.ts';
+import {
+  computeSection50InterestAndLateFee,
+  defaultTurnoverSlabForAato,
+  extractTaxHeadsFromTable6,
+} from '../../server/tax_engine/section50Interest.ts';
 import type {
   GstinProfile,
   Gstr3bSignatureEnvelope,
@@ -65,6 +70,25 @@ export function Gstr3bFilingModal({
 
   const grossLiabilityPaise =
     gstr3bSummary.totals.outwardTaxPaise + gstr3bSummary.totals.rcmTaxPaise;
+
+  const sec50Check = useMemo(() => {
+    try {
+      const heads = extractTaxHeadsFromTable6(gstr3bSummary.table6);
+      return computeSection50InterestAndLateFee({
+        fp,
+        filingScheme: gstr3bSummary.filingScheme ?? profile.filing_scheme,
+        stateCode: profile.state_code || '07',
+        filingDate: new Date().toISOString().slice(0, 10),
+        interestBasis: 'NET_CASH_SEC50_PROVISO',
+        netCashHeadsPaise: heads.netCashHeadsPaise,
+        grossLiabilityHeadsPaise: heads.grossLiabilityHeadsPaise,
+        isNilReturn,
+        turnoverSlab: defaultTurnoverSlabForAato(profile.aato_band),
+      });
+    } catch {
+      return null;
+    }
+  }, [fp, gstr3bSummary, profile.filing_scheme, profile.state_code, profile.aato_band, isNilReturn]);
 
   const handleGenerateSandboxOtp = () => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -229,6 +253,31 @@ export function Gstr3bFilingModal({
                   </div>
                 </div>
               </div>
+
+              {sec50Check && (
+                <div
+                  className={`px-4 py-3 text-xs rounded-md border ${
+                    sec50Check.isDelayed
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  {sec50Check.isDelayed ? (
+                    <div className="space-y-1">
+                      <div className="font-semibold">
+                        Delayed Filing Check ({sec50Check.delayDays} day{sec50Check.delayDays === 1 ? '' : 's'} past statutory due date {sec50Check.effectiveDueDate}):
+                      </div>
+                      <div className="font-mono tabular-nums">
+                        Sec 50 Interest (18% Net Cash): {formatInr(sec50Check.totalInterestPaise)} · Sec 47 Late Fee: {formatInr(sec50Check.lateFee.totalLateFeePaise)} ({formatInr(sec50Check.lateFee.cgstLateFeePaise)} CGST + {formatInr(sec50Check.lateFee.sgstLateFeePaise)} SGST)
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      On-Time Check: Filing before statutory GSTR-3B due date ({sec50Check.effectiveDueDate}). Section 50 Interest: ₹0.00 · Section 47 Late Fee: ₹0.00.
+                    </div>
+                  )}
+                </div>
+              )}
 
               {gstr3bSummary.table4.heldItc.totalTaxPaise > 0 && (
                 <div className="px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md">

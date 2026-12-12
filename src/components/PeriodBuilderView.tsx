@@ -1,15 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Calculator,
   CheckCircle2,
   Download,
   FileCode2,
   FileDown,
+  FileSpreadsheet,
+  Globe,
   Layers,
   Lock,
+  PackageMinus,
   Printer,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
+  Truck,
+  Wallet,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { exportLedgerSummaryPdf } from '../lib/ledgerPdfExport.ts';
@@ -30,6 +37,13 @@ import { PrintableLedgerSummary } from './PrintableLedgerSummary.tsx';
 import { Gstr3bFilingModal } from './Gstr3bFilingModal.tsx';
 import { Gstr9AnnualView } from './Gstr9AnnualView.tsx';
 import { IffStatusTracker } from './IffStatusTracker.tsx';
+import { Section50LateFeeCalculator } from './Section50LateFeeCalculator.tsx';
+import { ElectronicCreditLedgerTracker } from './ElectronicCreditLedgerTracker.tsx';
+import { EwayBillTracker } from './EwayBillTracker.tsx';
+import { Gstr4CompositionView } from './Gstr4CompositionView.tsx';
+import { LutExportTracker } from './LutExportTracker.tsx';
+import { Gstr3bOffsetSimulator } from './Gstr3bOffsetSimulator.tsx';
+import { Gstr10FinalReturnView } from './Gstr10FinalReturnView.tsx';
 
 interface PeriodBuilderViewProps {
   profile: GstinProfile;
@@ -98,7 +112,7 @@ export function PeriodBuilderView({
   const [showJsonPreview, setShowJsonPreview] = useState(false);
   const [showPrintableSummary, setShowPrintableSummary] = useState(false);
   const [gstr3bModalOpen, setGstr3bModalOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'regular' | 'iff_tracker' | 'gstr9'>('regular');
+  const [viewMode, setViewMode] = useState<'regular' | 'iff_tracker' | 'ecl_tracker' | 'offset_sim' | 'eway_bill' | 'sec50_calc' | 'gstr4' | 'lut_exports' | 'gstr10' | 'gstr9'>('regular');
 
   const [loading, setLoading] = useState(false);
   const [locking, setLocking] = useState(false);
@@ -333,6 +347,90 @@ export function PeriodBuilderView({
         </button>
         <button
           type="button"
+          onClick={() => setViewMode('ecl_tracker')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'ecl_tracker'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Wallet className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>Credit Ledger (ECL)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('offset_sim')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'offset_sim'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>3B Offset Simulator (6.1)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('eway_bill')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'eway_bill'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Truck className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>E-Way Bills (Rule 138)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('sec50_calc')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'sec50_calc'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Calculator className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>Sec 50 Interest &amp; Late Fee</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('gstr4')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'gstr4'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>GSTR-4 &amp; CMP-08 (Composition)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('lut_exports')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'lut_exports'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Globe className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>LUT &amp; Exports (RFD-11)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('gstr10')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
+            viewMode === 'gstr10'
+              ? 'bg-white border-indigo-600 text-indigo-900 shadow-xs'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <PackageMinus className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+          <span>GSTR-10 Final Return</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setViewMode('gstr9')}
           className={`px-4 py-2 text-xs font-semibold rounded-t-md border-b-2 cursor-pointer transition-colors ${
             viewMode === 'gstr9'
@@ -355,6 +453,62 @@ export function PeriodBuilderView({
               setReturnType(selectedReturnType);
               setViewMode('regular');
             }}
+          />
+        </div>
+      ) : viewMode === 'ecl_tracker' ? (
+        <div className="p-6">
+          <ElectronicCreditLedgerTracker
+            profile={profile}
+            fp={fp}
+            gstr3bSummary={gstr3bSummary}
+          />
+        </div>
+      ) : viewMode === 'offset_sim' ? (
+        <div className="p-6">
+          <Gstr3bOffsetSimulator
+            profile={profile}
+            fp={fp}
+            gstr3bSummary={gstr3bSummary}
+            onProceedToFile={() => setGstr3bModalOpen(true)}
+          />
+        </div>
+      ) : viewMode === 'eway_bill' ? (
+        <div className="p-6">
+          <EwayBillTracker
+            profile={profile}
+            isSignedIn={isSignedIn}
+            defaultFy={fy}
+          />
+        </div>
+      ) : viewMode === 'sec50_calc' ? (
+        <div>
+          <Section50LateFeeCalculator
+            profile={profile}
+            fp={fp}
+            gstr3bSummary={gstr3bSummary}
+          />
+        </div>
+      ) : viewMode === 'gstr4' ? (
+        <div className="p-6">
+          <Gstr4CompositionView
+            profile={profile}
+            isSignedIn={isSignedIn}
+            defaultFy={fy}
+          />
+        </div>
+      ) : viewMode === 'lut_exports' ? (
+        <div className="p-6">
+          <LutExportTracker
+            profile={profile}
+            isSignedIn={isSignedIn}
+            defaultFy={fy}
+          />
+        </div>
+      ) : viewMode === 'gstr10' ? (
+        <div className="p-6">
+          <Gstr10FinalReturnView
+            profile={profile}
+            isSignedIn={isSignedIn}
           />
         </div>
       ) : viewMode === 'gstr9' ? (
@@ -816,6 +970,14 @@ export function PeriodBuilderView({
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => setViewMode('offset_sim')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                    Simulate Offset Rules (6.1)
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       const payload = toGstr3bJsonPayload(gstr3bSummary);
                       triggerJsonDownload(
@@ -1120,6 +1282,13 @@ export function PeriodBuilderView({
                   </tbody>
                 </table>
               </div>
+
+              {/* Automated Section 50 Interest & Section 47 Late Fee Calculator */}
+              <Section50LateFeeCalculator
+                profile={profile}
+                fp={fp}
+                gstr3bSummary={gstr3bSummary}
+              />
 
               {/* Invoice-level Outward vs Inward Liability Ledger Breakdown */}
               {(gstr3bSummary.outwardRows.length > 0 || gstr3bSummary.inwardRows.length > 0) && (

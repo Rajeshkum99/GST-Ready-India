@@ -408,3 +408,126 @@ export async function updateDocumentStatusForInvoice(
     throw new Error('Database update failed. Please try again later.', { cause: error });
   }
 }
+
+export async function listOutwardB2bInvoicesForEwayBill(params: {
+  gstin: string;
+  fy?: string;
+  limit?: number;
+}): Promise<{
+  id: string;
+  inum: string;
+  idt: string;
+  docType: string;
+  supplierGstin: string;
+  recipientGstin: string | null;
+  pos: string;
+  valPaise: number;
+  txvalPaise: number;
+  igstPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  cessPaise: number;
+  primaryHsn: string;
+  primaryDesc: string;
+  qty: string;
+  uqc: string;
+  rate: string;
+  docStatus: string;
+}[]> {
+  const { and, isNotNull, ne } = await import('drizzle-orm');
+  const { toPaise } = await import('../../server/tax_engine/paise.ts');
+
+  const conditions = [
+    eq(invoices.direction, 'OUTWARD'),
+    eq(invoices.supplierGstin, params.gstin),
+    isNotNull(invoices.recipientGstin),
+    ne(documents.status, 'REJECTED'),
+  ];
+  if (params.fy) {
+    conditions.push(eq(invoices.fy, params.fy));
+  }
+
+  const rows = await db
+    .select({
+      invoice: invoices,
+      docStatus: documents.status,
+    })
+    .from(invoices)
+    .innerJoin(documents, eq(invoices.docId, documents.id))
+    .where(and(...conditions))
+    .orderBy(desc(invoices.idt))
+    .limit(params.limit ?? 200);
+
+  if (rows.length === 0) return [];
+
+  const invIds = rows.map((r) => r.invoice.id);
+  const allLines = await db
+    .select()
+    .from(invoiceLines)
+    .where(inArray(invoiceLines.invoiceId, invIds));
+
+  const linesByInv = new Map<string, typeof allLines>();
+  for (const l of allLines) {
+    const arr = linesByInv.get(l.invoiceId) ?? [];
+    arr.push(l);
+    linesByInv.set(l.invoiceId, arr);
+  }
+
+  return rows.map((r) => {
+    const inv = r.invoice;
+    const lines = linesByInv.get(inv.id) ?? [];
+    let txvalPaise = 0;
+    let igstPaise = 0;
+    let cgstPaise = 0;
+    let sgstPaise = 0;
+    let cessPaise = 0;
+    for (const l of lines) {
+      txvalPaise += toPaise(l.txval);
+      igstPaise += toPaise(l.iamt);
+      cgstPaise += toPaise(l.camt);
+      sgstPaise += toPaise(l.samt);
+      cessPaise += toPaise(l.csamt);
+    }
+    const primary = lines[0];
+    return {
+      id: inv.id,
+      inum: inv.inum,
+      idt: inv.idt,
+      docType: inv.docType,
+      supplierGstin: inv.supplierGstin,
+      recipientGstin: inv.recipientGstin,
+      pos: inv.pos,
+      valPaise: toPaise(inv.val),
+      txvalPaise,
+      igstPaise,
+      cgstPaise,
+      sgstPaise,
+      cessPaise,
+      primaryHsn: primary?.hsn ?? '9999',
+      primaryDesc: primary?.description ?? 'Taxable B2B Supply',
+      qty: primary?.qty ?? '1',
+      uqc: primary?.uqc ?? 'NOS',
+      rate: primary?.rate ?? '18',
+      docStatus: r.docStatus,
+    };
+  });
+}
+
+export async function recordEwayBillAuditEvent(params: {
+  invoiceId: string;
+  ewbNo: string;
+  docNo: string;
+  vehicleNo: string;
+  validUntilIso: string;
+  actor: string;
+}): Promise<void> {
+  await db.insert(auditEvents).values({
+    entityType: 'eway_bill',
+    entityId: params.invoiceId,
+    field: 'ewb_generated',
+    oldVal: null,
+    newVal: `EWB ${params.ewbNo} for ${params.docNo} · Vehicle ${params.vehicleNo || 'PART-B-PENDING'} · Valid till ${params.validUntilIso}`,
+    actor: params.actor,
+  });
+}
+

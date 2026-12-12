@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileDown,
+  FileJson,
   Layers,
   Printer,
   RefreshCw,
@@ -26,6 +27,8 @@ import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 import { PrintableLedgerSummary } from './PrintableLedgerSummary.tsx';
 import { Gstr3bFilingModal } from './Gstr3bFilingModal.tsx';
 import { HsnPosAuditModal } from './HsnPosAuditModal.tsx';
+import { GstOfflineUtilityExportModal } from './GstOfflineUtilityExportModal.tsx';
+import { ElectronicCreditLedgerTracker } from './ElectronicCreditLedgerTracker.tsx';
 
 interface OnePageDashboardViewProps {
   profile: GstinProfile;
@@ -96,6 +99,7 @@ export function OnePageDashboardView({
   const [showPrintableSummary, setShowPrintableSummary] = useState(false);
   const [gstr3bModalOpen, setGstr3bModalOpen] = useState(false);
   const [showHsnAuditModal, setShowHsnAuditModal] = useState(false);
+  const [showOfflineJsonModal, setShowOfflineJsonModal] = useState(false);
 
   const monthOptions = buildFyMonthOptions(fy);
 
@@ -276,6 +280,14 @@ export function OnePageDashboardView({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 AI HSN & POS Audit
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOfflineJsonModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                Offline JSON Export
               </button>
             </div>
           </div>
@@ -592,6 +604,15 @@ export function OnePageDashboardView({
               </div>
             )}
 
+            {/* Interactive Electronic Credit Ledger (ECL) Tracker */}
+            {gstr3bSummary && (
+              <ElectronicCreditLedgerTracker
+                profile={profile}
+                fp={fp}
+                gstr3bSummary={gstr3bSummary}
+              />
+            )}
+
             {/* Portal Rollup & Multi-Company Status */}
             {portalRollup && (
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm">
@@ -674,6 +695,14 @@ export function OnePageDashboardView({
       <HsnPosAuditModal
         isOpen={showHsnAuditModal}
         onClose={() => setShowHsnAuditModal(false)}
+      />
+
+      <GstOfflineUtilityExportModal
+        isOpen={showOfflineJsonModal}
+        onClose={() => setShowOfflineJsonModal(false)}
+        profile={profile}
+        defaultFp={fp}
+        defaultFy={fy}
       />
     </>
   );

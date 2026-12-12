@@ -6,6 +6,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Truck,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { formatInr } from '../../server/tax_engine/paise.ts';
@@ -17,6 +18,8 @@ import type {
   ReconciliationRow,
 } from '../types/gst.ts';
 import { GoogleSignInButton } from './GoogleSignInButton.tsx';
+import { JobWorkItcMatrix } from './JobWorkItcMatrix.tsx';
+import { EwayBillTracker } from './EwayBillTracker.tsx';
 
 interface ReconciliationDashboardViewProps {
   profile: GstinProfile;
@@ -136,6 +139,7 @@ export function ReconciliationDashboardView({
   const [runningAuto, setRunningAuto] = useState(false);
   const [updatingInvoiceId, setUpdatingInvoiceId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [reconcileViewMode, setReconcileViewMode] = useState<'reconciliation' | 'eway_bill' | 'jobwork'>('reconciliation');
 
   const months = buildMonthsForFy(fy);
 
@@ -383,9 +387,102 @@ export function ReconciliationDashboardView({
     ? result.summary.valueMismatchCount + result.summary.dateOrHeadMismatchCount
     : 0;
 
+  if (reconcileViewMode === 'eway_bill') {
+    return (
+      <section className="space-y-6">
+        <div className="flex flex-wrap items-center p-1 bg-slate-100 rounded-xl border border-slate-200 w-fit gap-1">
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('reconciliation')}
+            className="px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            GSTR-2B vs Books Reconciliation
+          </button>
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('eway_bill')}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-white text-slate-900 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5 text-indigo-600" />
+            <span>E-Way Bills &amp; Dispatch Matching</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('jobwork')}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5 text-indigo-600" />
+            <span>ITC-02 / ITC-04 Job Work &amp; Transfer Matrix</span>
+          </button>
+        </div>
+        <EwayBillTracker profile={profile} isSignedIn={isSignedIn} defaultFy={fy} />
+      </section>
+    );
+  }
+
+  if (reconcileViewMode === 'jobwork') {
+    return (
+      <section className="space-y-6">
+        {/* View Mode Selector Tabs */}
+        <div className="flex flex-wrap items-center p-1 bg-slate-100 rounded-xl border border-slate-200 w-fit gap-1">
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('reconciliation')}
+            className="px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            GSTR-2B vs Books Reconciliation
+          </button>
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('eway_bill')}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5 text-indigo-600" />
+            <span>E-Way Bills &amp; Dispatch Matching</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReconcileViewMode('jobwork')}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-white text-slate-900 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5 text-indigo-600" />
+            <span>ITC-02 / ITC-04 Job Work &amp; Transfer Matrix</span>
+          </button>
+        </div>
+        <JobWorkItcMatrix profile={profile} isSignedIn={isSignedIn} />
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-6">
-      {/* Header & Controls Card */}
+      {/* View Mode Selector Tabs */}
+      <div className="flex flex-wrap items-center p-1 bg-slate-100 rounded-xl border border-slate-200 w-fit gap-1">
+        <button
+          type="button"
+          onClick={() => setReconcileViewMode('reconciliation')}
+          className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-slate-900 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          GSTR-2B vs Books Reconciliation
+        </button>
+        <button
+          type="button"
+          onClick={() => setReconcileViewMode('eway_bill')}
+          className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Truck className="w-3.5 h-3.5 text-indigo-600" />
+          <span>E-Way Bills &amp; Dispatch Matching</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setReconcileViewMode('jobwork')}
+          className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Truck className="w-3.5 h-3.5 text-indigo-600" />
+          <span>ITC-02 / ITC-04 Job Work &amp; Transfer Matrix</span>
+        </button>
+      </div>
+
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
           <div>

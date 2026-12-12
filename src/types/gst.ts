@@ -14,6 +14,7 @@ export type WorkspaceTab =
   | 'review'
   | 'period'
   | 'reconcile'
+  | 'ai_hub'
   | 'settings';
 
 export type GstinProfile = GstinProfileInput;
