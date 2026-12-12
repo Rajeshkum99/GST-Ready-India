@@ -44,6 +44,7 @@ import {
   GeminiConfigError,
   GeminiExtractionError,
 } from './server/ai/invoiceExtractor.ts';
+import { autoFetchHsnForDescriptions, auditPosAndPurchaseBills } from './server/ai/hsnPosAuditor.ts';
 import { lookupGstinWithPublicSearch } from './server/ai/gstinLookup.ts';
 import {
   isValidGstin,
@@ -779,6 +780,33 @@ app.post('/api/gstin/lookup', requireAuth, rateLimit(30, 60_000), async (req: Au
     console.error('GSTIN lookup failed:', error);
     const message = error instanceof Error ? error.message : 'GSTIN lookup failed.';
     res.status(500).json({ error: message });
+  }
+});
+
+// AI Auto-Fetch HSN/SAC codes
+app.post('/api/ai/auto-hsn', requireAuth, rateLimit(20, 60_000), async (req: AuthRequest, res) => {
+  try {
+    const descriptions = Array.isArray(req.body?.descriptions) ? req.body.descriptions : [];
+    if (descriptions.length === 0) {
+      return res.status(400).json({ error: 'descriptions array is required.' });
+    }
+    const results = await autoFetchHsnForDescriptions(descriptions);
+    res.json({ results });
+  } catch (error: unknown) {
+    console.error('Auto HSN fetch failed:', error);
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Auto HSN fetch failed.' });
+  }
+});
+
+// Audit Wrong POS and Purchase Bills
+app.post('/api/ai/audit-bills', requireAuth, rateLimit(20, 60_000), async (req: AuthRequest, res) => {
+  try {
+    const invoices = Array.isArray(req.body?.invoices) ? req.body.invoices : [];
+    const findings = await auditPosAndPurchaseBills(invoices);
+    res.json({ findings });
+  } catch (error: unknown) {
+    console.error('Bill POS audit failed:', error);
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Bill POS audit failed.' });
   }
 });
 

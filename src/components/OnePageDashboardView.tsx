@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import type {
 import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 import { PrintableLedgerSummary } from './PrintableLedgerSummary.tsx';
 import { Gstr3bFilingModal } from './Gstr3bFilingModal.tsx';
+import { HsnPosAuditModal } from './HsnPosAuditModal.tsx';
 
 interface OnePageDashboardViewProps {
   profile: GstinProfile;
@@ -93,6 +95,7 @@ export function OnePageDashboardView({
 
   const [showPrintableSummary, setShowPrintableSummary] = useState(false);
   const [gstr3bModalOpen, setGstr3bModalOpen] = useState(false);
+  const [showHsnAuditModal, setShowHsnAuditModal] = useState(false);
 
   const monthOptions = buildFyMonthOptions(fy);
 
@@ -265,6 +268,14 @@ export function OnePageDashboardView({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHsnAuditModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                AI HSN & POS Audit
               </button>
             </div>
           </div>
@@ -659,6 +670,11 @@ export function OnePageDashboardView({
           </>
         )}
       </div>
+
+      <HsnPosAuditModal
+        isOpen={showHsnAuditModal}
+        onClose={() => setShowHsnAuditModal(false)}
+      />
     </>
   );
 }
