@@ -15,6 +15,9 @@ export function attachLiveTranslateWebSocketBridge(httpServer: {
   ) => unknown;
 }): void {
   const wss = new WebSocketServer({ noServer: true });
+  wss.on('error', (err) => {
+    console.error('Live translate WebSocketServer error:', err);
+  });
 
   httpServer.on('upgrade', (req, socket, head) => {
     const rawUrl = req.url ?? '/';

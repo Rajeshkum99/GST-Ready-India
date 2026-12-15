@@ -107,7 +107,7 @@ service cloud.firestore {
 
     // 1. Private User Profile (PII isolated to owner)
     match /users/{userId}/private/profile {
-      allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if false;
       allow create: if isValidId(userId)
         && isOwner(userId)
@@ -124,7 +124,7 @@ service cloud.firestore {
 
     // 2. Saved Document Analyses
     match /users/{userId}/docAnalyses/{analysisId} {
-      allow get: if isValidId(userId) && isValidId(analysisId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(analysisId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(analysisId)
@@ -145,7 +145,7 @@ service cloud.firestore {
 
     // 3. Compliance Notes (with Terminal ARCHIVED State Lock)
     match /users/{userId}/complianceNotes/{noteId} {
-      allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(noteId)

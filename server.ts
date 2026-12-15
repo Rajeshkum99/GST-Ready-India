@@ -181,6 +181,10 @@ const docUpload = multer({
 
 app.use(express.json({ limit: '2mb' }));
 
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
+
 function isFilingScheme(val: unknown): val is FilingScheme {
   return val === 'MONTHLY' || val === 'QRMP';
 }
@@ -1924,6 +1928,9 @@ app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
 
 async function startServer() {
   const httpServer = http.createServer(app);
+  httpServer.on('error', (err) => {
+    console.error('HTTP server error:', err);
+  });
   attachLiveTranslateWebSocketBridge(httpServer);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -1931,8 +1938,9 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: ['.run.app', 'localhost', '127.0.0.1'],
         ws: { server: httpServer },
-        hmr: hmrDisabled ? false : { server: httpServer },
+        hmr: hmrDisabled ? false : true,
       },
       appType: 'spa',
     });
@@ -1954,6 +1962,10 @@ async function startServer() {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
 
 startServer().catch((error) => {
   console.error('Failed to start server:', error);

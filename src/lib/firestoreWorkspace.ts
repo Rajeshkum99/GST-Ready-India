@@ -93,8 +93,14 @@ export async function syncUserPrivateProfile(
     .trim()
     .slice(0, PROFILE_PROPS.displayName.maxLength);
 
+  let existingSnap;
   try {
-    const existingSnap = await getDoc(ref);
+    existingSnap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  try {
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
       const targetLang = preferredTargetLanguage

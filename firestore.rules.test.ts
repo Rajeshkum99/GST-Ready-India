@@ -22,6 +22,7 @@ test('firestore.rules covers every blueprint collection with Eight Pillars invar
   for (const colPath of paths) {
     assert.ok(rulesText.includes(`match ${colPath}`), `Missing rule match block for ${colPath}`);
   }
+  assert.match(rulesText, /allow get:.*resource == null \|\| existing\(\)\.ownerId == request\.auth\.uid/);
 });
 
 test('blueprint maxLength limits synchronize with firestore.rules checks', () => {
